@@ -27,6 +27,12 @@ class G:
         self.completed_at, self.completed_source = completed_at, completed_source
         self.our_logo, self.opp_logo = our_logo, opp_logo
 
+    @property
+    def result(self):
+        if self.state != "post" or self.us is None:
+            return ""
+        return "W" if self.us > self.them else ("L" if self.us < self.them else "T")
+
 
 def _seed_mark(url):
     """A solid black square in the logo cache. Not a team crest."""
@@ -39,9 +45,11 @@ def _seed_mark(url):
 
 
 class Row:
-    def __init__(self, key, live=None, last=None, nxt=None):
+    def __init__(self, key, live=None, last=None, nxt=None, logo=""):
         self.key, self.label = key, key.upper()
         self.live, self.last, self.next = live, last, nxt
+        self.logo = logo
+        self.recent = []
 
 
 class PowerPolicy(unittest.TestCase):
@@ -230,6 +238,8 @@ class Paint(unittest.TestCase):
         self.assertEqual(R.home_mode(daily), "daily")
         boxes, names = R.home_layout(daily)
         self.assertEqual(names, power.DAILY_SLOTS)
+        self.assertIn("past_scores", names)
+        self.assertNotIn("news", names)
         self.assertNotIn("sports", names)
         self.assertNotIn("calendar", names)
         self.assertNotIn("sky", names)
@@ -365,6 +375,135 @@ class Paint(unittest.TestCase):
         # header band is ink (sample the corner, not a white glyph)
         self.assertLess(s1.getpixel((4, 8)), 40)
         self.assertLess(a.getpixel((4, 8)), 40)
+
+
+class LiveScoresAndPastFinals(unittest.TestCase):
+    def test_nav_daily_uses_past_scores_not_news(self):
+        import app
+        daily = app.nav_pages({"layout": "thirds", "daily_home": True})
+        self.assertIn("past_scores", daily)
+        self.assertNotIn("news", daily)
+        self.assertIn("news", app.nav_pages({"layout": "quad"}))
+
+    def test_competitor_score_shapes(self):
+        import sources as S
+        self.assertEqual(S.competitor_score({"score": "28"}), 28)
+        self.assertEqual(S.competitor_score({"score": {"displayValue": "26", "value": 26.0}}), 26)
+        self.assertEqual(S.competitor_score({"score": {"value": 7.0}}), 7)
+        self.assertIsNone(S.competitor_score({"score": None}))
+        self.assertIsNone(S.competitor_score({}))
+        self.assertIsNone(S.competitor_score(None))
+
+    def _navy_event(self, score_home, score_away, state="in", detail="1:52 - 4th", eid="401862842"):
+        def comp(home_away, abbr, tid, score):
+            c = {"homeAway": home_away, "team": {"abbreviation": abbr, "id": tid,
+                                                 "shortDisplayName": abbr}}
+            if score is not None:
+                c["score"] = score
+            return c
+        return {
+            "id": eid, "date": "2026-11-28T17:00Z",
+            "competitions": [{
+                "status": {"type": {"state": state, "shortDetail": detail, "name": "STATUS_IN_PROGRESS"}},
+                "competitors": [
+                    comp("home", "CLT", "2429", score_home),
+                    comp("away", "NAVY", "2426", score_away),
+                ],
+            }],
+        }
+
+    def test_schedule_live_game_has_no_scores_until_backfill(self):
+        import sources as S
+        g = S._parse_event("navy_fb", self._navy_event(None, None))
+        self.assertEqual(g.state, "in")
+        self.assertEqual(g.detail, "1:52 - 4th")
+        self.assertFalse(g.home)
+        self.assertIsNone(g.us)
+        self.assertIsNone(g.them)
+
+    def test_backfill_uses_fbs_group_80_when_50_is_empty(self):
+        import sources as S
+        from unittest.mock import patch
+        g = S._parse_event("navy_fb", self._navy_event(None, None))
+        self.assertIsNone(g.us)
+        calls = []
+
+        def fake_espn(url, params=None):
+            calls.append((url, params))
+            if url.endswith("/scoreboard") and params == {"groups": "50"}:
+                return {"events": []}
+            if url.endswith("/scoreboard") and params == {"groups": "80"}:
+                return {"events": [self._navy_event("26", "28")]}
+            if url.endswith("/scoreboard"):
+                return {"events": []}
+            raise AssertionError(f"unexpected espn call {url} {params}")
+
+        with patch.object(S, "_espn", fake_espn):
+            S._backfill_live("navy_fb", [g])
+        self.assertEqual(g.us, 28)
+        self.assertEqual(g.them, 26)
+        self.assertEqual(g.detail, "1:52 - 4th")
+        self.assertIn(( "https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard",
+                        {"groups": "80"}), calls)
+
+    def test_backfill_falls_back_to_event_summary(self):
+        import sources as S
+        from unittest.mock import patch
+        g = S._parse_event("navy_fb", self._navy_event(None, None))
+
+        def fake_espn(url, params=None):
+            if url.endswith("/scoreboard"):
+                return {"events": []}
+            if url.endswith("/summary") and params == {"event": "401862842"}:
+                ev = self._navy_event("26", "28")
+                ev["competitions"][0]["date"] = ev["date"]
+                return {"header": {"id": ev["id"], "competitions": ev["competitions"]}}
+            raise AssertionError(f"unexpected espn call {url} {params}")
+
+        with patch.object(S, "_espn", fake_espn):
+            S._backfill_live("navy_fb", [g])
+        self.assertEqual(g.us, 28)
+        self.assertEqual(g.them, 26)
+
+    def test_lower_scores_face_shows_numbers_not_dashes(self):
+        import lower
+        now = _at(2026, 11, 28, 14, 45)
+        missing = Row("navy_fb", live=G("in", now - 7000, None, None, "1:52 - 4th", "Charlotte", home=False))
+        missing.label = "Navy"
+        info = lower._game_of(missing, now)
+        self.assertEqual(info["status"], "LIVE  ·  1:52 - 4th  ·  away")
+        self.assertEqual(info["us"], "–")
+        self.assertEqual(info["them"], "–")
+        scored = Row("navy_fb", live=G("in", now - 7000, 28, 26, "1:52 - 4th", "Charlotte", home=False))
+        scored.label = "Navy"
+        info = lower._game_of(scored, now)
+        self.assertEqual(info["us"], "28")
+        self.assertEqual(info["them"], "26")
+
+    def test_past_finals_are_last_day_only(self):
+        now = _at(2026, 11, 28, 14, 45)
+        fresh = Row("jets", last=G("post", now - 20 * 3600, 24, 17, "Final", "NE", event_id="j1"))
+        fresh.label = "Jets"
+        stale = Row("mets", last=G("post", now - 40 * 3600, 5, 2, "Final", "ATL", event_id="m1"))
+        stale.label = "Mets"
+        live = Row("navy_fb", live=G("in", now - 7000, 28, 26, "1:52 - 4th", "CLT"))
+        live.label = "Navy"
+        out = power.past_finals([fresh, stale, live], now)
+        self.assertEqual([(r.key, g.us, g.them) for r, g in out], [("jets", 24, 17)])
+
+    def test_e1003_past_scores_panel_paints_finals(self):
+        R.set_profile("e1003")
+        now = _at(2026, 11, 28, 14, 45)
+        jets = Row("jets", last=G("post", now - 20 * 3600, 24, 17, "Final", "Patriots", event_id="j1"))
+        jets.label = "Jets"
+        ctx = R.Ctx(now=now, cfg={"layout": "thirds", "daily_home": True}, teams=[jets])
+        boxes, names = R.home_layout(ctx)
+        self.assertIn("past_scores", names)
+        img = R.panel_past_scores(ctx, (400, 300))
+        self.assertGreater(img.size[0], 100)
+        self.assertGreater(img.size[1], 100)
+        ink = sum(1 for y in range(img.size[1]) for x in range(0, img.size[0], 8) if img.getpixel((x, y)) < 180)
+        self.assertGreater(ink, 20)
 
 
 if __name__ == "__main__":

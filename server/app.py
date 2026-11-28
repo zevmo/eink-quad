@@ -78,7 +78,7 @@ DEFAULTS = {
     "quiet": "22-7",             # "22-7" = no scheduled updates 22:00–07:00 local. Power format always keeps that span.
     "cadence": "windows",        # windows = 7:30/12:30/18:30 local; interval = the old interval_min beat
     "content_windows": ["7:30", "12:30", "18:30"],
-    "daily_home": True,          # E1003 thirds: Shabbat, newsletter, weather, no sports / no NFL slate
+    "daily_home": True,          # E1003 thirds: Shabbat, newsletter, weather, past scores, no live sports / no NFL slate
     "e1001_home": "lower",       # lower = Fox+tech / favorite scores; gallery = old rotating screensaver
     "dark": False,
     "feeds": ["world", "us", "markets"],
@@ -154,7 +154,7 @@ def nav_pages(c=None):
     if power.is_lower_cfg(c):
         return ["quad"]
     if power.daily_home_cfg(c):
-        return [p for p in PAGES if p not in ("sports", "scoreboard", "shopping", "calendar", "sky")]
+        return [p for p in PAGES if p not in ("sports", "scoreboard", "shopping", "calendar", "sky", "news")]
     return list(PAGES)
 
 
@@ -222,7 +222,7 @@ def row_note(r):
 
 # ---------------------------------------------------------------- the board
 
-PAGES = ["quad", "weather", "news", "sports", "sky", "shabbat", "newsletter", "calendar", "trips", "scoreboard", "shopping"]
+PAGES = ["quad", "weather", "news", "sports", "sky", "shabbat", "newsletter", "calendar", "trips", "scoreboard", "shopping", "past_scores"]
 SECRET_KEYS = ("calendar_ics", "tripit_ics")
 MASK = "•••• saved"
 LIST_TOKEN = os.environ.get("QUAD_LIST_TOKEN", "")       # optional low-privilege token for the list/Siri
@@ -361,8 +361,26 @@ class Board:
             self.snap["quotes"] = S.quotes(cfg, force)
         elif name == "sports":
             if power.daily_home_cfg(cfg):
-                # Big board does not poll ESPN or the NFL slate.
-                self.snap["teams"], self.snap["live"], self.snap["league"] = [], [], []
+                # Last-day finals for the past-scores tile. No slate, no live takeover.
+                import lower
+                try:
+                    self.snap["teams"] = lower.fetch_favorites(cfg, force=force, ttl=3500)
+                except Exception:
+                    traceback.print_exc()
+                    self.snap.setdefault("teams", [])
+                self.snap["live"], self.snap["league"] = [], []
+                if cfg.get("sports_logos", True):
+                    urls = []
+                    for r in self.snap.get("teams") or []:
+                        urls.append(getattr(r, "logo", "") or "")
+                        g = getattr(r, "last", None)
+                        if g:
+                            urls.append(getattr(g, "our_logo", "") or "")
+                            urls.append(getattr(g, "opp_logo", "") or "")
+                    try:
+                        logos.prefetch(urls)
+                    except Exception:
+                        traceback.print_exc()
                 return
             teams, live = S.sports(cfg, force)
             if cfg.get("sports_logos"):
@@ -646,7 +664,7 @@ class Board:
             w = power.due_window(self.beats.get("window"), now, cfg)
             if w is not None:
                 self.beats["window"] = w
-                for name in ("weather", "news", "shabbat", "trips", "brief"):
+                for name in ("weather", "news", "sports", "shabbat", "trips", "brief"):
                     if name not in due:
                         due.append(name)
                 if not power.daily_home_cfg(cfg):
@@ -659,7 +677,7 @@ class Board:
         edge = power.shabbat_edge(self.beats.get("shabbat_edge") or 0, self.snap.get("shabbat"), now)
         if edge is not None:
             self.beats["shabbat_edge"] = edge
-            for name in ("shabbat", "news"):
+            for name in ("shabbat", "news", "sports"):
                 if name not in due:
                     due.append(name)
         # Nothing else runs before the day's first window or during quiet.
@@ -673,8 +691,6 @@ class Board:
                     due.append("trips")
         if not due:
             return   # a midnight full-clean flag is consumed by the next real window
-        if power.daily_home_cfg(cfg):
-            self.snap["teams"], self.snap["live"], self.snap["league"] = [], [], []
         for name in due:
             try:
                 self.take(name)
@@ -1568,8 +1584,6 @@ def warm():
         board.beats["shabbat_edge"] = now
         board.beats["flight"] = power.local_hour_id(now)
         board.beats["day"] = time.strftime("%Y-%m-%d", time.localtime(now))
-        if power.daily_home_cfg(cfg):
-            board.snap["teams"], board.snap["live"], board.snap["league"] = [], [], []
         board.redraw("startup", full=True)
     threading.Thread(target=scheduler, daemon=True).start()
 
@@ -1590,7 +1604,7 @@ def serve():
     elif power.is_lower_cfg(cfg):
         print("[power] E1001 lower face: Fox + WSJ tech, favorite scores at game time", flush=True)
     if power.daily_home_cfg(cfg):
-        print("[power] E1003 daily thirds (no sports) windows "
+        print("[power] E1003 daily thirds (past scores, no live takeover) windows "
               + ", ".join(cfg.get("content_windows") or []), flush=True)
     print(f"quad board on {BIND}:{PORT} tz={os.environ['TZ']} notes={'on' if nb else 'off'}", flush=True)
     print("[power] radio: X-Mode sleep, X-Next 300. Do not deploy this ahead of "

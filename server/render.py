@@ -685,6 +685,59 @@ def panel_news(ctx: Ctx, size):
     return c
 
 
+def panel_past_scores(ctx: Ctx, size):
+    """Favorite-team finals from the last day. Replaces news on the E1003 daily face."""
+    import power
+    c, d = canvas(size)
+    w, h = size
+    text(d, (12, 6), "PAST SCORES", F("cb", 22))
+    text(d, (w - 12, 9), "last day", F("csb", 16), anchor="ra")
+    d.line((10, 36, w - 10, 36), fill=INK, width=2)
+    rows = power.past_finals(ctx.teams or [], ctx.now)
+    if not rows:
+        text(d, (12, 50), "No finals in the last day", F("sb", 19))
+        return c
+    y = 44
+    lh = 52 if h > 280 else 44
+    for r, g in rows:
+        if y + lh > h:
+            break
+        result = g.result or ""
+        vs = "vs" if g.home else "at"
+        line = f"{r.label}  {result} {_gsc(g)} {vs} {g.opp_name or g.opp}"
+        tx = 50 if paste_logo(c, g.our_logo or getattr(r, "logo", ""), 12, y, 32, ctx.cfg) else 12
+        text(d, (tx, y), ellipsize(d, line, F("sb", 20), w - tx - 12), F("sb", 20))
+        text(d, (tx, y + 22), _sday(g.start), F("cm", 16))
+        y += lh
+    return c
+
+
+def detail_past_scores(ctx, size):
+    """Full-page last-day finals, same games as the home tile."""
+    import power
+    c, d = canvas(size)
+    w, h = size
+    text(d, (14, 6), "PAST SCORES  ·  LAST DAY", F("cb", 18))
+    d.line((10, 32, w - 10, 32), fill=INK, width=2)
+    rows = power.past_finals(ctx.teams or [], ctx.now)
+    if not rows:
+        text(d, (14, 48), "No finals in the last day", F("sb", 22))
+        return c
+    y = 44
+    for r, g in rows:
+        if y + 56 > h:
+            break
+        result = g.result or ""
+        vs = "vs" if g.home else "at"
+        line = f"{r.label}  {result} {_gsc(g)} {vs} {g.opp_name or g.opp}"
+        tx = 62 if paste_logo(c, g.our_logo or getattr(r, "logo", ""), 14, y, 40, ctx.cfg) else 14
+        text(d, (tx, y), ellipsize(d, line, F("sb", 22), w - tx - 16), F("sb", 22))
+        text(d, (tx, y + 26), _sday(g.start), F("cm", 17))
+        y += 56
+    return c
+
+
+
 def _odds_bits(g, abbr, cfg, sport, full=False):
     o = g.odds if g else None
     if not o or not cfg.get("odds", True):
@@ -1850,7 +1903,7 @@ def panel_navy(ctx: Ctx, size):
     return c
 
 
-PANELS = {"league": panel_league, "navy": panel_navy, "weather": panel_weather, "news": panel_news, "sports": panel_sports, "sky": panel_sky,
+PANELS = {"league": panel_league, "navy": panel_navy, "weather": panel_weather, "news": panel_news, "past_scores": panel_past_scores, "sports": panel_sports, "sky": panel_sky,
           "shabbat": panel_shabbat, "calendar": panel_calendar, "trips": panel_trips,
           "scoreboard": panel_scoreboard, "shopping": panel_shopping,
           "newsletter": panel_newsletter}
@@ -2076,7 +2129,7 @@ def home_layout(ctx):
     """(boxes, slot names) for the home screen, re-picked every render."""
     import power
     if power.daily_home_cfg(ctx.cfg):
-        # Fixed daily faces. Sports, the NFL slate, and the calendar never get a slot.
+        # Fixed daily faces. Live sports, the NFL slate, and the calendar never get a slot.
         # Friday and Saturday: the newsletter is the majority of the body.
         if is_shabbat_day(ctx.now):
             return slot_boxes("daily_shabbat"), list(power.DAILY_SHABBAT)
@@ -2095,8 +2148,8 @@ def slot_boxes(layout="quad"):
         y0, y1, y2, y3 = GRID_Y, GRID_Y + ch, GRID_Y + 2 * ch, H
         if layout == "daily_shabbat":
             # Newsletter is the left two-thirds, full height (majority of the body).
-            # Right column: Shabbat times, weather, news. No markets (the news
-            # panel already hides quotes on Friday and Saturday). No calendar.
+            # Right column: Shabbat times, weather, past scores. No markets,
+            # no live sports, no calendar.
             return [
                 (0, y0, x2, y3),
                 (x2, y0, W, y1),
@@ -2104,8 +2157,8 @@ def slot_boxes(layout="quad"):
                 (x2, y2, W, y3),
             ]
         # Weekday thirds: Shabbat and a tall newsletter on the left, weather and
-        # news across the top and middle. Next Trip takes the whole bottom band
-        # where the overhead-radar tile used to sit. No sports, no calendar.
+        # past scores across the top and middle. Next Trip takes the whole bottom
+        # band where the overhead-radar tile used to sit. No live sports, no calendar.
         return [
             (0, y0, x1, y1),
             (x1, y0, W, y1),
@@ -2496,7 +2549,7 @@ def detail_newsletter(ctx, size):
 DETAILS = {"weather": detail_weather, "news": detail_news, "sports": detail_sports, "sky": detail_sky,
            "shabbat": detail_shabbat, "calendar": detail_calendar, "trips": detail_trips,
            "shopping": detail_shopping, "scoreboard": detail_scoreboard,
-           "newsletter": detail_newsletter}
+           "newsletter": detail_newsletter, "past_scores": detail_past_scores}
 
 
 def compose_page(ctx: Ctx, name: str) -> Image.Image:
@@ -2507,7 +2560,7 @@ def compose_page(ctx: Ctx, name: str) -> Image.Image:
     titles = {"weather": "Weather", "news": "News & markets", "sports": "Scores & schedule", "sky": "Sky above",
               "shabbat": "Jewish calendar", "newsletter": "YIOT Newsletter",
               "calendar": "Calendar", "trips": "Trips", "shopping": "Shopping list",
-              "scoreboard": "Scoreboard"}
+              "scoreboard": "Scoreboard", "past_scores": "Past scores"}
     text(d, (14, STRIP_H / 2 - 1), titles.get(name, name).upper(), F("cb", 19), anchor="lm")
     text(d, (W - 14, STRIP_H / 2 - 1), "middle: back  ·  right: next  ·  left: home", F("cm", 15), anchor="rm")
     d.line((0, STRIP_H - 1, W, STRIP_H - 1), fill=INK, width=2)

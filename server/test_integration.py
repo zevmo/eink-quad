@@ -532,16 +532,16 @@ class FramesAndNight(unittest.TestCase):
         import sources as S
         sh = S.Shabbat(candles=_at(2026, 11, 6, 16, 20), havdalah=_at(2026, 11, 6, 22, 20))
         got = run(hav, {"day": "2026-11-06", "shabbat_edge": _at(2026, 11, 6, 18), "shabbat_obj": sh})
-        self.assertEqual(sorted(got), ["news", "shabbat"])
+        self.assertEqual(sorted(got), ["news", "shabbat", "sports"])
         # 07:29 is still quiet and before the 7:30 window.
         early = _at(2026, 11, 4, 7, 29)
         self.assertEqual(run(early, {"day": "2026-11-04", "shabbat_edge": early}), [])
-        # 07:30 is the morning window. Sports is not on this face.
+        # 07:30 is the morning window. Sports here is last-day finals, not a live takeover.
         morn = _at(2026, 11, 4, 7, 30)
         got = run(morn, {"day": "2026-11-04", "shabbat_edge": morn})
         self.assertIn("weather", got)
         self.assertIn("news", got)
-        self.assertNotIn("sports", got)
+        self.assertIn("sports", got)
         self.assertNotIn("calendar", got)
         self.assertNotIn("sky", got)
 

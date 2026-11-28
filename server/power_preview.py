@@ -96,11 +96,13 @@ def e1003(path, now):
     cfg = {"layout": "thirds", "daily_home": True, "cadence": "windows", "smart_home": True,
            "feeds": ["world", "us"], "tickers": ["^GSPC", "^DJI", "^IXIC"], "radar_nm": 25,
            "teams": ["jets", "mets", "devils"]}
-    # A live Jets game must NOT flip this board into a score layout.
+    # A live Jets game must NOT flip this board into a live-score layout.
+    # A last-day Mets final fills the past-scores tile that replaced news.
     jet = lower_row("jets", live=game("in", now - 4000, 17, 10, "Q3 4:12", "NE"))
+    mets = lower_row("mets", last=ended("post", now - 20 * H_, 5, 2, "Final", "Braves", now - 16 * H_))
     ctx = R.Ctx(now=now, cfg=cfg, weather=weather(now), heads=heads(), quotes=quotes(),
                 battery=86, battery_age_s=40,
-                teams=[jet], league=[game("in", now - 4000, 17, 10, "Q3", "NE")],
+                teams=[jet, mets], league=[game("in", now - 4000, 17, 10, "Q3", "NE")],
                 shabbat=shabbat(now), calendar=calendar(now), trips=trips(now), shul=SHUL,
                 brief="Rain this afternoon, then a dry evening.",
                 indoor_f=68, indoor_rh=40, updated=now - 600, day_count=4)
@@ -110,6 +112,7 @@ def e1003(path, now):
     boxes, names = R.home_layout(ctx)
     assert "sports" not in names and "calendar" not in names and "sky" not in names, names
     assert "weather" in names and "shabbat" in names and "newsletter" in names
+    assert "past_scores" in names and "news" not in names
     if R.is_shabbat_day(now):
         nl = boxes[names.index("newsletter")]
         body = R.W * (R.H - R.GRID_Y)

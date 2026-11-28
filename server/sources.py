@@ -461,6 +461,27 @@ def _espn(url, params=None):
     return r.json()
 
 
+
+def competitor_score(c):
+    """ESPN score is a string, a number, or {value, displayValue}. Live team
+    schedules often omit it entirely."""
+    if not c:
+        return None
+    v = c.get("score")
+    if isinstance(v, dict):
+        v = v.get("displayValue", v.get("value"))
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return None
+
+
+# FBS is groups=80. groups=50 is a stale id that often returns no events, and
+# the unfiltered scoreboard omits many Saturday games, so live scores would
+# stay missing after a schedule payload without them.
+COLLEGE_SCOREBOARD_PARAMS = ({"groups": "80"}, None, {"groups": "50"})
+
+
 def _parse_event(key, e, record=""):
     label = TEAMS[key][0]
     tid = TEAMS[key][3]
@@ -475,15 +496,6 @@ def _parse_event(key, e, record=""):
             theirs = c
     if ours is None:
         ours, theirs = comp["competitors"][0], comp["competitors"][-1]
-
-    def score(c):
-        s = c.get("score")
-        if isinstance(s, dict):
-            s = s.get("displayValue", s.get("value"))
-        try:
-            return int(float(s))
-        except (TypeError, ValueError):
-            return None
 
     def rank(c):
         r = (c.get("curatedRank") or {}).get("current")
@@ -510,8 +522,8 @@ def _parse_event(key, e, record=""):
     g = Game(team=label, abbr=(ours.get("team", {}).get("abbreviation") or ""),
              opp=ot.get("abbreviation") or "TBD", opp_name=ot.get("shortDisplayName") or ot.get("name") or "TBD",
              home=ours.get("homeAway") == "home", start=start, state=st.get("state", "pre"),
-             detail=st.get("shortDetail", ""), us=score(ours) if st.get("state") != "pre" else None,
-             them=score(theirs) if theirs and st.get("state") != "pre" else None,
+             detail=st.get("shortDetail", ""), us=competitor_score(ours) if st.get("state") != "pre" else None,
+             them=competitor_score(theirs) if theirs and st.get("state") != "pre" else None,
              tv=tv, record=record, note=note, time_tbd=(e.get("timeValid") is False), our_rank=rank(ours), opp_rank=rank(theirs) if theirs else None,
              our_logo=logo(ours), opp_logo=logo(theirs) if ot.get("abbreviation") not in (None, "TBD") else "",
              event_id=str(e.get("id", "")), status_name=st.get("name") or "")
@@ -610,8 +622,8 @@ def _fetch_team(key):
             continue
         uniq[k] = g
     out = sorted(uniq.values(), key=lambda g: g.start)
-    if any(g.state == "in" and (g.us is None or g.them is None) for g in out) or any(
-            g.state == "pre" and g.start <= time.time() for g in out):
+    if any((g.state in ("in", "post") and (g.us is None or g.them is None)) or
+           (g.state == "pre" and g.start <= time.time()) for g in out):
         try:
             _backfill_live(key, out)
         except Exception as e:
@@ -621,15 +633,52 @@ def _fetch_team(key):
     return out
 
 
+def _scoreboard_events(sport, league):
+    """Event id -> scoreboard event. College queries FBS (80) first."""
+    by_id = {}
+    queries = COLLEGE_SCOREBOARD_PARAMS if "college" in league else (None,)
+    for params in queries:
+        try:
+            sb = _espn(f"https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/scoreboard", params)
+        except Exception as err:
+            print(f"[scoreboard] {league} {params}: {err}", flush=True)
+            continue
+        for e in sb.get("events") or []:
+            eid = str(e.get("id") or "")
+            if eid and eid not in by_id:
+                by_id[eid] = e
+    return by_id
+
+
+def _event_from_summary(sport, league, event_id):
+    """Scoreboard-shaped event from the summary API, used when the slate missed it."""
+    j = _espn(f"https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/summary", {"event": event_id})
+    header = j.get("header") or {}
+    comps = header.get("competitions") or []
+    if not comps:
+        return None
+    date = comps[0].get("date") or header.get("date") or j.get("date") or ""
+    if not date:
+        return None
+    return {"id": str(header.get("id") or event_id),
+            "date": date,
+            "competitions": comps,
+            "timeValid": header.get("timeValid")}
+
+
 def _backfill_live(key, games):
     """Team pages/schedules can carry a live game without scores (the 'None-None'
-    bug). The league scoreboard always has them: patch score/state/detail by event id."""
+    bug). The league scoreboard, then the event summary, have them: patch
+    score/state/detail by event id."""
     _, sport, league, _ = TEAMS[key]
-    params = {"groups": "50"} if "college" in league else None
-    sb = _espn(f"https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/scoreboard", params)
-    by_id = {str(e.get("id")): e for e in sb.get("events", [])}
-    for i, g in enumerate(games):
+    by_id = _scoreboard_events(sport, league)
+    for g in games:
         e = by_id.get(g.event_id)
+        if not e and g.event_id and (g.us is None or g.them is None or g.state == "pre"):
+            try:
+                e = _event_from_summary(sport, league, g.event_id)
+            except Exception as err:
+                print(f"[live backfill] summary {key} {g.event_id}: {err}", flush=True)
         if not e:
             continue
         ng = _parse_event(key, e, g.record)
@@ -1143,8 +1192,7 @@ def _fetch_slate(sport, league):
             cs = {c.get("homeAway"): c for c in comp.get("competitors", [])}
             st = comp.get("status", e.get("status", {}))
             def sc(c):
-                v = c.get("score")
-                return int(v) if v not in (None, "") else None
+                return competitor_score(c)
             ts = calendar.timegm(time.strptime(e["date"][:16], "%Y-%m-%dT%H:%M"))
             state = st.get("type", {}).get("state", "pre")
             tv = ", ".join(n for b in comp.get("broadcasts", []) for n in b.get("names", []))[:8]

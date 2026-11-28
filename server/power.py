@@ -1,10 +1,10 @@
 """Power-format policy for the two fridge boards. Pure functions, no I/O.
 
 Big E1003 (layout thirds, daily_home default on): one stable thirds face —
-Shabbat, newsletter, weather, news (markets off Fri–Sat), and his next trip.
-No calendar, no sports, and no overhead-plane radar. On Friday and Saturday
-the newsletter takes the majority of the body.
-No sports and no NFL slate. Content refreshes at local windows (default
+Shabbat, newsletter, weather, past scores of his favorites from the last day,
+and his next trip. No calendar, no live sports takeover, and no overhead-plane
+radar. On Friday and Saturday the newsletter takes the majority of the body.
+No NFL slate and no live-score takeover. Content refreshes at local windows (default
 7:30, 12:30, 18:30) and at Shabbat transitions, not on a short interval.
 
 Small E1001 (layout lower, or gallery unless e1001_home=gallery): Fox News
@@ -36,10 +36,11 @@ FAVORITES = (
 )
 FAVORITE_KEYS = tuple(k for k, *_ in FAVORITES)
 
-# Weekday thirds. Order matches daily_weekday boxes. No calendar, no sports,
+# Weekday thirds. Order matches daily_weekday boxes. No calendar, no live sports,
 # no overhead sky. Shabbat swaps to DAILY_SHABBAT (newsletter majority).
-DAILY_SLOTS = ["shabbat", "weather", "newsletter", "news", "trips"]
-DAILY_SHABBAT = ["newsletter", "shabbat", "weather", "news"]
+# past_scores is last-day finals of favorite teams (the small board keeps news).
+DAILY_SLOTS = ["shabbat", "weather", "newsletter", "past_scores", "trips"]
+DAILY_SHABBAT = ["newsletter", "shabbat", "weather", "past_scores"]
 LIVE_POLL_S = 15 * 60
 SPORTS_PANELS = {"sports", "scoreboard", "league", "navy"}
 
@@ -261,6 +262,34 @@ def next_slot(now) -> int:
     """Unix time of the next 5-minute boundary strictly after `now`."""
     now = int(now)
     return now - (now % POLL_FLOOR_S) + POLL_FLOOR_S
+
+
+PAST_SCORES_S = 30 * 3600   # ~last day; Friday night still shows on Saturday afternoon
+
+
+def past_finals(rows, now, window=PAST_SCORES_S):
+    """[(TeamRow, Game)] favorite finals from the last day, newest first."""
+    out = []
+    seen = set()
+    for r in rows or []:
+        games = []
+        if getattr(r, "last", None):
+            games.append(r.last)
+        games.extend(getattr(r, "recent", None) or [])
+        for g in games:
+            if not g or getattr(g, "state", "") != "post":
+                continue
+            if getattr(g, "us", None) is None:
+                continue
+            if now - getattr(g, "start", 0) > window:
+                continue
+            k = getattr(g, "event_id", "") or (round(getattr(g, "start", 0)), getattr(r, "key", ""), getattr(g, "opp", ""))
+            if k in seen:
+                continue
+            seen.add(k)
+            out.append((r, g))
+    out.sort(key=lambda p: -p[1].start)
+    return out
 
 
 def selected_favorites(cfg) -> list[str]:
